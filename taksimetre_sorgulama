@@ -1,0 +1,133 @@
+import requests
+from bs4 import BeautifulSoup
+import pandas as pd
+import time
+from datetime import datetime
+import re
+
+class TaksimetreSorgulama:
+    def __init__(self):
+        self.base_url = "https://msurapor.sanayi.gov.tr/Taksimetre/MuayeneSorgula"
+        self.session = requests.Session()
+        self.quatro_araclar = []
+        
+    def plaka_sorgula(self, plaka):
+        try:
+            plaka = plaka.strip().upper().replace(" ", "")
+            
+            data = {
+                'Plaka': plaka
+            }
+            
+            response = self.session.post(self.base_url, data=data, timeout=10)
+            
+            if response.status_code == 200:
+                soup = BeautifulSoup(response.content, 'html.parser')
+                
+                bilgiler = {}
+                
+                muayene_no = soup.find(text=re.compile("Muayene Belgesi SeriNo"))
+                if muayene_no:
+                    bilgiler['muayene_no'] = muayene_no.find_next().get_text(strip=True)
+                
+                taksimetre_no = soup.find(text=re.compile("Taksimetre SeriNo"))
+                if taksimetre_no:
+                    bilgiler['taksimetre_no'] = taksimetre_no.find_next().get_text(strip=True)
+                
+                muayene_tarihi = soup.find(text=re.compile("Son Yapılan Muayene Tarihi"))
+                if muayene_tarihi:
+                    bilgiler['muayene_tarihi'] = muayene_tarihi.find_next().get_text(strip=True)
+                
+                cihaz = soup.find(text=re.compile("Taksimetre Cihazı"))
+                if cihaz:
+                    bilgiler['cihaz'] = cihaz.find_next().get_text(strip=True)
+                
+                bilgiler['plaka'] = plaka
+                
+                return bilgiler
+            else:
+                print(f"X {plaka} için sorgu başarısız: HTTP {response.status_code}")
+                return None
+                
+        except Exception as e:
+            print(f"X {plaka} sorgulanırken hata: {str(e)}")
+            return None
+    
+    def plaka_listesi_olustur(self, il_kodu="06", baslangic=1, bitis=100):
+        plakalar = []
+        harf = "T"  # Taksi plakaları genelde T harfi ile
+        
+        for sayi in range(baslangic, bitis + 1):
+            plaka = f"{il_kodu}{harf}{sayi}"
+            plakalar.append(plaka)
+        
+        return plakalar
+    
+    def toplu_sorgula(self, plaka_listesi, bekleme_suresi=2):
+        toplam = len(plaka_listesi)
+        print(f" Toplam {toplam} plaka sorgulanacak...\n")
+        
+        for idx, plaka in enumerate(plaka_listesi, 1):
+            print(f"[{idx}/{toplam}] {plaka} sorgulanıyor...", end=" ")
+            
+            bilgiler = self.plaka_sorgula(plaka)
+            
+            if bilgiler and 'cihaz' in bilgiler:
+                if 'QUATRO' in bilgiler['cihaz'].upper():
+                    print(f" QUATRO bulundu!")
+                    self.quatro_araclar.append(bilgiler)
+                else:
+                    print(f" Başka marka: {bilgiler['cihaz']}")
+            else:
+                print("X Bilgi bulunamadı")
+            
+            time.sleep(bekleme_suresi)
+        
+        print(f"\n Toplam {len(self.quatro_araclar)} adet QUATRO taksimetre bulundu!")
+    
+    def excel_kaydet(self, dosya_adi=None):
+        if not self.quatro_araclar:
+            print(" Kaydedilecek veri yok!")
+            return
+        
+        if dosya_adi is None:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            dosya_adi = f"quatro_taksimetreler_{timestamp}.xlsx"
+        
+        df = pd.DataFrame(self.quatro_araclar)
+        
+        kolonlar = ['plaka', 'cihaz', 'taksimetre_no', 'muayene_tarihi', 'muayene_no']
+        df = df[[k for k in kolonlar if k in df.columns]]
+        
+        df.columns = ['Plaka', 'Taksimetre Cihazı', 'Taksimetre Seri No', 
+                      'Son Muayene Tarihi', 'Muayene Belgesi No']
+        
+        df.to_excel(dosya_adi, index=False, engine='openpyxl')
+        print(f" Sonuçlar '{dosya_adi}' dosyasına kaydedildi!")
+        
+        return dosya_adi
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print(" QUATRO TAKSİMETRE SORGULAMA ARACI")
+    print("=" * 60)
+    print()
+    
+    sorgu = TaksimetreSorgulama()
+    
+    print(" Manuel plaka listesi ile sorgulama yapılıyor...\n")
+    
+    ornek_plakalar = [
+        "06T5698",  # Örnekte verilen plaka
+        "06T5699",
+        "06T5700",
+        # Buraya daha fazla plaka ekleyebilirsiniz
+    ]
+    
+    sorgu.toplu_sorgula(ornek_plakalar, bekleme_suresi=2)
+
+    
+    if sorgu.quatro_araclar:
+        sorgu.excel_kaydet()
+    
+    print("\n İşlem tamamlandı!")
